@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Artifacts (regenerable)
+artifacts/
+artifacts_best_cortex/
+artifacts_best_score/
+# Jupyter
+.ipynb_checkpoints/
+
+# Config overrides
+.mplconfig/
+data/

@@ -1,0 +1,78 @@
+{
+  "seed": 20260306,
+  "data_dir": "data",
+  "artifact_dir": "artifacts_best_score",
+  "brain_regions": ["cortex"],
+  "active_centers": ["2900"],
+  "grid": {
+    "fingerprint_min": 930.0,
+    "fingerprint_max": 2000.0,
+    "fingerprint_step": 1.0,
+    "high_min": 2460.0,
+    "high_max": 3288.0,
+    "high_step": 1.0
+  },
+  "preprocessing": {
+    "aggregation": "median",
+    "baseline_method": "als",
+    "baseline_lambda": 100000.0,
+    "baseline_p": 0.01,
+    "baseline_iterations": 12,
+    "savgol_window": 15,
+    "savgol_polyorder": 3,
+    "despike_window": 5,
+    "despike_zscore_threshold": 8.0,
+    "normalization": "l2",
+    "peak_reference_cm1": 1440.0,
+    "peak_window_cm1": 12.0
+  },
+  "cv": {
+    "outer_splits": 4,
+    "inner_splits": 3,
+    "primary_metric": "balanced_accuracy"
+  },
+  "cnn": {
+    "enabled": false,
+    "epochs": 45,
+    "batch_size": 16,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "patience": 8,
+    "dropout": 0.2,
+    "channels": [16, 32, 64],
+    "kernel_sizes": [7, 7, 5],
+    "augmentation": {
+      "enabled": true,
+      "shift_max_bins": 2,
+      "noise_std": 0.015,
+      "baseline_max_scale": 0.02,
+      "baseline_order": 2,
+      "same_class_mixup_prob": 0.35,
+      "same_class_mixup_alpha": 0.4
+    }
+  },
+  "logreg_grid": {
+    "pca__n_components": [5, 10, 0.95],
+    "clf__C": [0.1, 1.0, 10.0]
+  },
+  "rf_grid": {
+    "pca__n_components": [5, 10],
+    "clf__n_estimators": [300],
+    "clf__max_depth": [5, 10, null],
+    "clf__min_samples_leaf": [1, 3]
+  },
+  "svm_grid": [
+    {
+      "clf__kernel": ["linear"],
+      "clf__C": [0.1, 1.0, 10.0]
+    },
+    {
+      "clf__kernel": ["rbf"],
+      "clf__C": [0.1, 1.0, 10.0],
+      "clf__gamma": ["scale", 0.01, 0.1]
+    }
+  ],
+  "plsda_grid": {
+    "clf__n_components": [2, 3, 4, 5, 6, 8]
+  }
+}

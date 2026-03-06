@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raman-hsp70-classification"
+version = "0.1.0"
+description = "Group-aware classification pipeline for Raman brain tissue spectra across control, endo HSP70, and exo HSP70 conditions."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "joblib==1.5.1",
+  "matplotlib==3.10.3",
+  "numpy==2.3.0",
+  "pandas==2.3.1",
+  "scikit-learn==1.7.1",
+  "scipy==1.15.3",
+  "statsmodels==0.14.6",
+  "torch==2.7.1",
+]
+
+[project.optional-dependencies]
+interpretability = [
+  "shap==0.46.0",
+]
+wavelets = [
+  "PyWavelets==1.8.0",
+]
+
+[project.scripts]
+raman-train = "raman_hsp70.cli:run_full_pipeline_cli"
+raman-cnn = "raman_hsp70.cli:run_cnn_only_cli"
+raman-predict = "raman_hsp70.cli:predict_cli"
+raman-hypotheses = "raman_hsp70.cli:run_hypothesis_suite_cli"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
