@@ -180,3 +180,13 @@ python3 scripts/run_full_pipeline.py --config configs/best_score_cortex_2900.jso
 ```
 
 Это не основной organizer bundle, а отдельный исследовательский benchmark.
+
+# Дополнительно
+
+Для интерактивного анализа спектров, визуальной оценки входных данных было создано средство визуализации, разработанное нашей командой:
+
+- GitHub: **[github.com/pikada-lab/data-viewer](https://github.com/pikada-lab/data-viewer/tree/main)**
+
+- Web: **[ramans.ru](http://ramans.ru/)**
+
+Этот средство является вспомогательным инструментом визуального анализа и не требуется для воспроизведения обучения, инференса или метрик, описанных в данном репозитории.
