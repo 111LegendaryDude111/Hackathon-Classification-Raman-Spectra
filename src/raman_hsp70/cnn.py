@@ -46,6 +46,25 @@ def _set_seed(seed: int) -> None:
     torch.use_deterministic_algorithms(True, warn_only=True)
 
 
+def _select_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def _class_weight_tensor(targets: np.ndarray, n_classes: int, device: torch.device) -> torch.Tensor:
+    counts = np.bincount(targets.astype(np.int64), minlength=n_classes).astype(np.float32)
+    weights = np.zeros(n_classes, dtype=np.float32)
+    nonzero = counts > 0
+    if np.any(nonzero):
+        weights[nonzero] = counts.sum() / (n_classes * counts[nonzero])
+    else:
+        weights[:] = 1.0
+    return torch.from_numpy(weights).to(device)
+
+
 def _build_region_slices(feature_regions: np.ndarray) -> list[slice]:
     if feature_regions.size == 0:
         return []
@@ -290,7 +309,7 @@ def _fit_with_early_stopping(
     feature_regions: np.ndarray,
     n_classes: int,
     device: torch.device,
-) -> tuple[dict, list[dict]]:
+) -> tuple[dict, list[dict], int]:
     region_slices = _build_region_slices(feature_regions)
     augmenter = SpectrumAugmenter(config.cnn.augmentation, region_slices)
     train_loader = DataLoader(
@@ -309,11 +328,12 @@ def _fit_with_early_stopping(
         lr=config.cnn.learning_rate,
         weight_decay=config.cnn.weight_decay,
     )
-    criterion = nn.CrossEntropyLoss()
+    criterion = nn.CrossEntropyLoss(weight=_class_weight_tensor(y_train, n_classes, device))
 
     history: list[dict] = []
     best_state = copy.deepcopy(model.state_dict())
     best_val_score = -np.inf
+    best_epoch = 1
     epochs_without_improvement = 0
     for epoch in range(config.cnn.epochs):
         train_loss = _train_one_epoch(model, train_loader, optimizer, criterion, device)
@@ -330,12 +350,13 @@ def _fit_with_early_stopping(
         if val_macro_f1 > best_val_score:
             best_val_score = val_macro_f1
             best_state = copy.deepcopy(model.state_dict())
+            best_epoch = epoch + 1
             epochs_without_improvement = 0
         else:
             epochs_without_improvement += 1
         if epochs_without_improvement >= config.cnn.patience:
             break
-    return best_state, history
+    return best_state, history, best_epoch
 
 
 def _refit_model_on_full_data(
@@ -345,7 +366,7 @@ def _refit_model_on_full_data(
     feature_regions: np.ndarray,
     n_classes: int,
     device: torch.device,
-    initial_state: dict,
+    refit_epochs: int,
 ) -> RamanCNN:
     region_slices = _build_region_slices(feature_regions)
     augmenter = SpectrumAugmenter(config.cnn.augmentation, region_slices)
@@ -355,14 +376,12 @@ def _refit_model_on_full_data(
         shuffle=True,
     )
     model = _build_model(x_full.shape[1], config, n_classes=n_classes, device=device)
-    model.load_state_dict(initial_state, strict=False)
     optimizer = torch.optim.Adam(
         model.parameters(),
         lr=config.cnn.learning_rate,
         weight_decay=config.cnn.weight_decay,
     )
-    criterion = nn.CrossEntropyLoss()
-    refit_epochs = min(10, max(2, config.cnn.epochs // 4))
+    criterion = nn.CrossEntropyLoss(weight=_class_weight_tensor(y_full, n_classes, device))
     for _ in range(refit_epochs):
         _train_one_epoch(model, full_loader, optimizer, criterion, device)
     return model
@@ -396,8 +415,8 @@ def train_cnn_fold(
         test_samples=test_samples,
         config=config,
     )
-    device = torch.device("cpu")
-    best_state, history = _fit_with_early_stopping(
+    device = _select_device()
+    _, history, best_epoch = _fit_with_early_stopping(
         x_train=prepared.x_train,
         y_train=y_inner_train,
         x_val=prepared.x_val,
@@ -414,7 +433,7 @@ def train_cnn_fold(
         feature_regions=prepared.feature_regions,
         n_classes=len(label_encoder.classes_),
         device=device,
-        initial_state=best_state,
+        refit_epochs=max(1, best_epoch),
     )
 
     test_loader = DataLoader(SpectrumDataset(prepared.x_test, y_test), batch_size=config.cnn.batch_size, shuffle=False)
@@ -453,6 +472,8 @@ def train_cnn_fold(
             "dropout": config.cnn.dropout,
             "n_classes": len(label_encoder.classes_),
         },
+        "device": str(device),
+        "refit_epochs": int(best_epoch),
     }
     return artifact, state
 
@@ -479,8 +500,8 @@ def fit_final_cnn_model(
         full_samples=samples,
         config=config,
     )
-    device = torch.device("cpu")
-    best_state, _ = _fit_with_early_stopping(
+    device = _select_device()
+    _, _, best_epoch = _fit_with_early_stopping(
         x_train=prepared.x_train,
         y_train=y_train,
         x_val=prepared.x_val,
@@ -497,7 +518,7 @@ def fit_final_cnn_model(
         feature_regions=prepared.feature_regions,
         n_classes=len(label_encoder.classes_),
         device=device,
-        initial_state=best_state,
+        refit_epochs=max(1, best_epoch),
     )
 
     return {
@@ -523,4 +544,6 @@ def fit_final_cnn_model(
             "dropout": config.cnn.dropout,
             "n_classes": len(label_encoder.classes_),
         },
+        "device": str(device),
+        "refit_epochs": int(best_epoch),
     }

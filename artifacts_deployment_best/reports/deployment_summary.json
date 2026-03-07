@@ -1,0 +1,14 @@
+{
+  "primary_metric": "balanced_accuracy",
+  "mean_balanced_accuracy": 0.5041666666666667,
+  "std_balanced_accuracy": 0.09188736059457277,
+  "mean_macro_f1": 0.4590840648310269,
+  "std_macro_f1": 0.10985369940815883,
+  "oof_balanced_accuracy": 0.4930555555555555,
+  "oof_macro_f1": 0.49266574266574265,
+  "class_names": [
+    "control",
+    "endo",
+    "exo"
+  ]
+}

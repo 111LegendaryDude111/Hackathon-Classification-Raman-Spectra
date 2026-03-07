@@ -72,7 +72,24 @@ def build_fixed_grids(grid: GridConfig) -> tuple[np.ndarray, np.ndarray]:
 
 
 def align_to_grid(wave: np.ndarray, intensity: np.ndarray, target_grid: np.ndarray) -> np.ndarray:
-    return np.interp(target_grid, wave[::-1], intensity[::-1]).astype(np.float32)
+    wave = np.asarray(wave, dtype=np.float32)
+    intensity = np.asarray(intensity, dtype=np.float32)
+    if wave.ndim != 1 or intensity.ndim != 1:
+        raise ValueError("Wavenumbers and intensities must be 1D arrays.")
+    if wave.shape[0] != intensity.shape[0]:
+        raise ValueError("Wavenumbers and intensities must have the same length.")
+    if wave.shape[0] == 0:
+        raise ValueError("Spectrum is empty.")
+    diffs = np.diff(wave)
+    if np.all(diffs > 0):
+        ordered_wave = wave
+        ordered_intensity = intensity
+    elif np.all(diffs < 0):
+        ordered_wave = wave[::-1]
+        ordered_intensity = intensity[::-1]
+    else:
+        raise ValueError("Wavenumbers must be strictly monotonic for interpolation.")
+    return np.interp(target_grid, ordered_wave, ordered_intensity).astype(np.float32)
 
 
 def despike_signal(y: np.ndarray, preprocessing: PreprocessingConfig) -> np.ndarray:
@@ -117,6 +134,10 @@ def sg_feature_block(
     preprocessing: PreprocessingConfig,
     derivative_mode: str = "none",
 ) -> np.ndarray:
+    if preprocessing.savgol_window <= 1:
+        if derivative_mode != "none":
+            raise ValueError("Savitzky-Golay derivatives require savgol_window > 1.")
+        return corrected.astype(np.float32)
     delta = float(target_grid[1] - target_grid[0]) if target_grid.shape[0] > 1 else 1.0
     modes = {
         "none": [0],
@@ -183,7 +204,7 @@ def _normalize_from_grids(
         offset = 0
         for grid in grids:
             next_offset = offset + grid.shape[0]
-            scale += float(np.trapz(np.abs(vector[offset:next_offset]), grid))
+            scale += float(np.trapezoid(np.abs(vector[offset:next_offset]), grid))
             offset = next_offset
     elif method == "peak":
         reference_grid = grids[peak_grid_index]
@@ -273,7 +294,10 @@ def _feature_value(feature_map: dict[float, np.ndarray], center: float, index: i
 
 
 def _safe_ratio(numerator: float, denominator: float, eps: float = 1e-6) -> float:
-    scale = denominator if abs(denominator) > eps else np.sign(denominator) * eps if denominator != 0 else eps
+    if not np.isfinite(denominator) or abs(denominator) <= eps:
+        scale = eps if denominator >= 0 else -eps
+    else:
+        scale = denominator
     return float(numerator / scale)
 
 
@@ -334,7 +358,7 @@ def _window_features(
     features = [
         float(window_values[max_idx]),
         float(window_values.mean()),
-        float(np.trapz(window_values, window_grid)),
+        float(np.trapezoid(window_values, window_grid)),
         float(window_grid[max_idx]),
     ]
     if include_fwhm:
@@ -629,8 +653,12 @@ class CenterMetadataFeatureExtractor(BaseEstimator, TransformerMixin):
         region_to_index = {region: idx for idx, region in enumerate(self.brain_regions_)}
         for row_idx, sample in enumerate(X):
             column_idx = region_to_index.get(sample.brain_region)
-            if column_idx is not None:
-                metadata[row_idx, column_idx] = 1.0
+            if column_idx is None:
+                raise ValueError(
+                    f"Encountered unseen brain_region '{sample.brain_region}' for sample {sample.sample_id}. "
+                    f"Known brain regions: {self.brain_regions_.tolist()}"
+                )
+            metadata[row_idx, column_idx] = 1.0
         return np.hstack([spectral, metadata]).astype(np.float32)
 
     def get_feature_axis(self) -> FeatureAxis:
@@ -739,6 +767,10 @@ class CenterMetadataPeakFeatureExtractor(BaseEstimator, TransformerMixin):
         region_to_index = {region: idx for idx, region in enumerate(self.brain_regions_)}
         for row_idx, sample in enumerate(X):
             column_idx = region_to_index.get(sample.brain_region)
-            if column_idx is not None:
-                metadata[row_idx, column_idx] = 1.0
+            if column_idx is None:
+                raise ValueError(
+                    f"Encountered unseen brain_region '{sample.brain_region}' for sample {sample.sample_id}. "
+                    f"Known brain regions: {self.brain_regions_.tolist()}"
+                )
+            metadata[row_idx, column_idx] = 1.0
         return np.hstack([spectral, metadata]).astype(np.float32)

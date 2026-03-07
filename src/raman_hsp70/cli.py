@@ -13,9 +13,19 @@ import pandas as pd
 import torch
 from sklearn.metrics import balanced_accuracy_score, f1_score
 
+from .cache import load_or_build_dataset_cache
 from .cnn import fit_final_cnn_model, train_cnn_fold
 from .config import load_config
 from .data import build_dataset, explode_center_samples, summarize_dataset
+from .deployment import (
+    SingleSpectrumClassifier,
+    build_single_spectrum_output_row,
+    parse_single_spectrum_txt,
+    save_deployment_outputs,
+    summarize_deployment_predictions,
+    write_deployment_summary_report,
+)
+from .deployment_hypotheses import run_deployment_hypothesis_suite
 from .evaluation import (
     choose_best_model,
     fuse_center_predictions,
@@ -37,6 +47,7 @@ from .interpretation import (
     optional_dependency_status,
 )
 from .models import CenterLateFusionClassifier, build_classical_model_specs
+from .recommended import run_recommended_suite
 from .reporting import (
     plot_confusion_matrices,
     plot_preprocessed_means,
@@ -56,12 +67,21 @@ def _default_config_path() -> str:
     return str(_project_root() / "configs" / "default_config.json")
 
 
+def _default_deployment_config_path() -> str:
+    return str(_project_root() / "configs" / "deployment_default.json")
+
+
 def _apply_runtime_settings() -> None:
     root = _project_root()
     os.environ.setdefault("MPLCONFIGDIR", str((root / ".mplconfig").resolve()))
     warnings.filterwarnings(
         "ignore",
         message="y_pred contains classes not in y_true",
+        category=UserWarning,
+    )
+    warnings.filterwarnings(
+        "ignore",
+        message="A single label was found in 'y_true' and 'y_pred'",
         category=UserWarning,
     )
     warnings.filterwarnings(
@@ -78,30 +98,7 @@ def _set_global_seed(seed: int) -> None:
 
 
 def _load_cached_dataset(config) -> tuple[list, pd.DataFrame, dict]:
-    root = _project_root()
-    cache_path = root / config.artifact_dir / "data" / "dataset_cache.joblib"
-    if cache_path.exists():
-        cached = joblib.load(cache_path)
-        samples = cached["samples"]
-        manifest = cached["manifest"]
-        valid_labels = {"control", "endo", "exo"}
-        if (
-            samples
-            and hasattr(samples[0], "brain_region")
-            and "brain_region" in manifest.columns
-            and set(manifest["label"].unique()).issubset(valid_labels)
-        ):
-            return samples, manifest, cached["qc_summary"]
-    samples, manifest, qc_summary = build_dataset(
-        root / config.data_dir,
-        aggregation=config.preprocessing.aggregation,
-    )
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        {"samples": samples, "manifest": manifest, "qc_summary": qc_summary},
-        cache_path,
-    )
-    return samples, manifest, qc_summary
+    return load_or_build_dataset_cache(config, _project_root())
 
 
 def _apply_brain_region_filter(samples, manifest: pd.DataFrame, qc_summary: dict, brain_regions: list[str] | None):
@@ -167,6 +164,43 @@ def _save_classical_models(
             ensure_ascii=False,
         )
     return fused_model
+
+
+def _save_deployment_models(
+    center_results: dict[str, dict[str, dict]],
+    best_model_names_by_center: dict[str, str],
+    artifact_paths: dict[str, Path],
+) -> SingleSpectrumClassifier:
+    center_estimators = {}
+    for center, model_results in center_results.items():
+        for model_name, result in model_results.items():
+            joblib.dump(
+                result["final_estimator"],
+                artifact_paths["models"] / f"deployment_center{center}_{model_name}.joblib",
+            )
+        best_model_name = best_model_names_by_center[center]
+        center_estimators[center] = model_results[best_model_name]["final_estimator"]
+    bundle = SingleSpectrumClassifier(center_estimators)
+    joblib.dump(bundle, artifact_paths["models"] / "best_single_spectrum_model.joblib")
+    with (artifact_paths["models"] / "best_single_spectrum_model.json").open("w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "input_interface": "single_spectrum_txt",
+                "brain_region_dependency": False,
+                "active_centers": sorted(center_estimators),
+                "centers": {
+                    center: {
+                        "best_model_name": best_model_names_by_center[center],
+                        "best_params": center_results[center][best_model_names_by_center[center]]["final_best_params"],
+                    }
+                    for center in sorted(best_model_names_by_center)
+                },
+            },
+            handle,
+            indent=2,
+            ensure_ascii=False,
+        )
+    return bundle
 
 
 def _run_cnn_benchmark(samples, labels, groups, config, artifact_paths) -> tuple[dict | None, list | None]:
@@ -389,6 +423,29 @@ def _predict(args: argparse.Namespace) -> None:
     print(f"Saved predictions to {output_path}")
 
 
+def _predict_spectrum(args: argparse.Namespace) -> None:
+    config = load_config(args.config)
+    model = joblib.load(args.model)
+    sample = parse_single_spectrum_txt(args.spectrum, aggregation=config.preprocessing.aggregation)
+    prediction = str(model.predict([sample])[0])
+    probabilities = model.predict_proba([sample])[0]
+    row = build_single_spectrum_output_row(
+        sample=sample,
+        prediction=prediction,
+        probabilities=probabilities,
+        class_names=model.classes_,
+    )
+    if args.output:
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([row]).to_csv(output_path, index=False)
+        print(f"Saved single-spectrum prediction to {output_path}")
+    if args.json:
+        print(json.dumps(row, ensure_ascii=False))
+    else:
+        print(prediction)
+
+
 def build_full_pipeline_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the center-separated Raman HSP70 classical pipeline.")
     parser.add_argument(
@@ -442,6 +499,62 @@ def build_predict_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_deployment_pipeline_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Train the organizer-compatible single-spectrum deployment bundle."
+    )
+    parser.add_argument(
+        "--config",
+        default=_default_deployment_config_path(),
+        help="Path to the deployment JSON config.",
+    )
+    return parser
+
+
+def build_predict_spectrum_parser() -> argparse.ArgumentParser:
+    root = _project_root()
+    parser = argparse.ArgumentParser(
+        description="Predict a class for a single Raman spectrum text file."
+    )
+    parser.add_argument(
+        "spectrum",
+        help="Path to a single-spectrum TXT file.",
+    )
+    parser.add_argument(
+        "--config",
+        default=_default_deployment_config_path(),
+        help="Path to the deployment JSON config.",
+    )
+    parser.add_argument(
+        "--model",
+        default=str(root / "artifacts_deployment" / "models" / "best_single_spectrum_model.joblib"),
+        help="Path to a serialized single-spectrum deployment bundle.",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Optional CSV path for a detailed one-row prediction record.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print a JSON object instead of only the predicted label.",
+    )
+    return parser
+
+
+def build_deployment_hypothesis_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run organizer-compatible deployment hypotheses without changing the locked deployment bundle."
+    )
+    parser.add_argument(
+        "--config",
+        default=_default_deployment_config_path(),
+        help="Path to the deployment JSON config.",
+    )
+    return parser
+
+
 def build_hypothesis_suite_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run standalone hypothesis benchmarks without touching the main pipeline.")
     parser.add_argument(
@@ -454,6 +567,18 @@ def build_hypothesis_suite_parser() -> argparse.ArgumentParser:
         nargs="*",
         default=None,
         help="Optional list of specific hypothesis names to run.",
+    )
+    return parser
+
+
+def build_recommended_suite_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run the recommended center-separated baseline and preprocessing suite."
+    )
+    parser.add_argument(
+        "--config",
+        default=_default_config_path(),
+        help="Path to the project JSON config.",
     )
     return parser
 
@@ -623,6 +748,82 @@ def run_full_pipeline_cli(argv: list[str] | None = None) -> None:
     print(f"Artifacts saved to: {artifact_paths['root']}")
 
 
+def run_deployment_pipeline_cli(argv: list[str] | None = None) -> None:
+    _apply_runtime_settings()
+    args = build_deployment_pipeline_parser().parse_args(argv)
+    root = _project_root()
+    config = load_config(args.config)
+    _set_global_seed(config.seed)
+    artifact_paths = prepare_artifact_dirs(root / config.artifact_dir)
+    print("[deploy] building dataset", flush=True)
+    samples, manifest, qc_summary = _load_cached_dataset(config)
+    save_qc_outputs(manifest, qc_summary, artifact_paths)
+    center_samples = explode_center_samples(samples)
+    active_centers = _resolve_active_centers(config)
+    center_results: dict[str, dict[str, dict]] = {}
+    best_model_names_by_center: dict[str, str] = {}
+    best_results_by_center: dict[str, dict] = {}
+    for center in active_centers:
+        center_subset = [sample for sample in center_samples if sample.center == center]
+        center_labels = np.array([sample.label for sample in center_subset])
+        center_groups = np.array([sample.group_id for sample in center_subset])
+        classical_specs = build_classical_model_specs(
+            config,
+            center=center,
+            include_brain_region=False,
+        )
+        print(f"[deploy] running nested CV for center{center}", flush=True)
+        model_results = run_nested_cv(classical_specs, center_subset, center_labels, center_groups, config)
+        center_results[center] = model_results
+        best_model_name = choose_best_model(model_results, config.cv.primary_metric)
+        best_model_names_by_center[center] = best_model_name
+        best_results_by_center[center] = model_results[best_model_name]
+        print(f"[deploy] center{center} done, best={best_model_name}", flush=True)
+    _save_deployment_models(center_results, best_model_names_by_center, artifact_paths)
+    predictions = pd.concat(
+        [result["oof_predictions"] for result in best_results_by_center.values()],
+        ignore_index=True,
+    ).sort_values(["fold", "center", "sample_id"]).reset_index(drop=True)
+    bundle_summary = summarize_deployment_predictions(predictions, config.cv.primary_metric)
+    _, center_summary, _ = save_deployment_outputs(
+        center_results=center_results,
+        best_results_by_center=best_results_by_center,
+        best_model_names_by_center=best_model_names_by_center,
+        bundle_summary=bundle_summary,
+        artifact_paths=artifact_paths,
+    )
+    write_deployment_summary_report(
+        qc_summary=qc_summary,
+        best_model_names_by_center=best_model_names_by_center,
+        center_summary=center_summary,
+        bundle_summary=bundle_summary,
+        config=config,
+        artifact_paths=artifact_paths,
+    )
+    print(
+        "[deploy] complete "
+        f"mean_balanced_accuracy={bundle_summary['mean_balanced_accuracy']:.4f} "
+        f"oof_balanced_accuracy={bundle_summary['oof_balanced_accuracy']:.4f}",
+        flush=True,
+    )
+    print(f"[deploy] artifacts saved to {artifact_paths['root']}", flush=True)
+
+
+def run_deployment_hypotheses_cli(argv: list[str] | None = None) -> None:
+    _apply_runtime_settings()
+    args = build_deployment_hypothesis_parser().parse_args(argv)
+    root = _project_root()
+    config = load_config(args.config)
+    _set_global_seed(config.seed)
+    samples, _, _ = _load_cached_dataset(config)
+    outputs = run_deployment_hypothesis_suite(
+        samples=samples,
+        config=config,
+        output_dir=root / config.artifact_dir / "hypotheses",
+    )
+    print(f"[deploy-hypotheses] complete saved_to={outputs['root']}", flush=True)
+
+
 def run_cnn_only_cli(argv: list[str] | None = None) -> None:
     _apply_runtime_settings()
     args = build_cnn_only_parser().parse_args(argv)
@@ -633,6 +834,12 @@ def predict_cli(argv: list[str] | None = None) -> None:
     _apply_runtime_settings()
     args = build_predict_parser().parse_args(argv)
     _predict(args)
+
+
+def predict_spectrum_cli(argv: list[str] | None = None) -> None:
+    _apply_runtime_settings()
+    args = build_predict_spectrum_parser().parse_args(argv)
+    _predict_spectrum(args)
 
 
 def run_hypothesis_suite_cli(argv: list[str] | None = None) -> None:
@@ -655,3 +862,24 @@ def run_hypothesis_suite_cli(argv: list[str] | None = None) -> None:
         f"mean_balanced_accuracy={best_row['mean_balanced_accuracy']:.4f}",
         flush=True,
     )
+
+
+def run_recommended_suite_cli(argv: list[str] | None = None) -> None:
+    _apply_runtime_settings()
+    args = build_recommended_suite_parser().parse_args(argv)
+    root = _project_root()
+    config = load_config(args.config)
+    _set_global_seed(config.seed)
+    samples, manifest, qc_summary = _load_cached_dataset(config)
+    samples, manifest, qc_summary = _apply_brain_region_filter(
+        samples,
+        manifest,
+        qc_summary,
+        config.brain_regions,
+    )
+    outputs = run_recommended_suite(
+        samples=samples,
+        config=config,
+        output_dir=root / config.artifact_dir / "recommended",
+    )
+    print(f"[recommended] complete saved_to={outputs['root']}", flush=True)

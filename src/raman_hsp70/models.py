@@ -10,7 +10,7 @@ from sklearn.decomposition import PCA
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
+from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.svm import LinearSVC, SVC
 
@@ -79,11 +79,12 @@ class PLSDAClassifier(BaseEstimator, ClassifierMixin):
         if total_s <= 0.0:
             return np.zeros(p, dtype=np.float32)
         vip = np.zeros(p, dtype=np.float64)
+        norms = np.linalg.norm(w, axis=0)
         for feature_idx in range(p):
             weight = np.array(
                 [
-                    (w[feature_idx, comp] / np.linalg.norm(w[:, comp])) ** 2
-                    if np.linalg.norm(w[:, comp]) > 0.0
+                    (w[feature_idx, comp] / norms[comp]) ** 2
+                    if norms[comp] > 0.0
                     else 0.0
                     for comp in range(components)
                 ]
@@ -210,6 +211,28 @@ def _center_peak_spec(center: str) -> tuple[tuple[float, ...], tuple[tuple[float
     raise ValueError(f"Unsupported center: {center}")
 
 
+def _scientific_prior_peak_spec(center: str) -> tuple[tuple[float, ...], tuple[tuple[float, float, str], ...]]:
+    if center == "1500":
+        return (
+            (1062.0, 1128.0, 1294.0, 1420.0, 1440.0),
+            (
+                (1294.0, 1440.0, "lipid_order"),
+                (1128.0, 1062.0, "phospholipid_balance"),
+                (1420.0, 1440.0, "ch_band_shape"),
+            ),
+        )
+    if center == "2900":
+        return (
+            (2846.0, 2880.0, 2935.0),
+            (
+                (2935.0, 2846.0, "ch3_ch2_ratio"),
+                (2880.0, 2846.0, "ch_band_shape"),
+                (2935.0, 2880.0, "asymmetry_ratio"),
+            ),
+        )
+    raise ValueError(f"Unsupported center: {center}")
+
+
 def build_peak_fwhm_preprocessor(
     config: ProjectConfig,
     center: str | None = None,
@@ -237,6 +260,165 @@ def build_peak_fwhm_preprocessor(
     if include_brain_region:
         return CenterMetadataPeakFeatureExtractor(base)
     return base
+
+
+def build_scientific_peak_preprocessor(
+    config: ProjectConfig,
+    center: str,
+    include_brain_region: bool = False,
+) -> BaseEstimator:
+    peaks, ratio_pairs = _scientific_prior_peak_spec(center)
+    base = CenterPeakFeatureExtractor(
+        grid=config.grid,
+        preprocessing=config.preprocessing,
+        center=center,
+        normalization_override="snv",
+        peaks=peaks,
+        include_fwhm=True,
+        ratio_pairs=ratio_pairs,
+        window_cm1=8.0,
+    )
+    if include_brain_region:
+        return CenterMetadataPeakFeatureExtractor(base)
+    return base
+
+
+def build_raw_svm_model_spec(
+    config: ProjectConfig,
+    center: str,
+    include_brain_region: bool = False,
+    name: str = "raw_svm",
+    description: str = "Recommended baseline A: raw spectrum + StandardScaler + SVM RBF search",
+) -> ModelSpec:
+    return ModelSpec(
+        name=name,
+        estimator=Pipeline(
+            [
+                ("preprocess", build_preprocessor(config, center=center, include_brain_region=include_brain_region)),
+                ("scale", StandardScaler()),
+                (
+                    "clf",
+                    SVC(
+                        class_weight="balanced",
+                        probability=True,
+                        random_state=config.seed,
+                    ),
+                ),
+            ]
+        ),
+        param_grid=config.svm_grid,
+        description=description,
+    )
+
+
+def build_scientific_peak_model_specs(
+    config: ProjectConfig,
+    center: str,
+    include_brain_region: bool = False,
+) -> list[ModelSpec]:
+    preprocessor = build_scientific_peak_preprocessor(
+        config,
+        center=center,
+        include_brain_region=include_brain_region,
+    )
+    return [
+        ModelSpec(
+            name="scientific_peak_logreg",
+            estimator=Pipeline(
+                [
+                    ("preprocess", preprocessor),
+                    ("scale", StandardScaler()),
+                    (
+                        "clf",
+                        LogisticRegression(
+                            class_weight="balanced",
+                            max_iter=4000,
+                            random_state=config.seed,
+                        ),
+                    ),
+                ]
+            ),
+            param_grid={"clf__C": config.logreg_grid["clf__C"]},
+            description="Recommended baseline B: presentation-prior peak features + logistic regression",
+        ),
+        ModelSpec(
+            name="scientific_peak_svm",
+            estimator=Pipeline(
+                [
+                    (
+                        "preprocess",
+                        build_scientific_peak_preprocessor(
+                            config,
+                            center=center,
+                            include_brain_region=include_brain_region,
+                        ),
+                    ),
+                    ("scale", StandardScaler()),
+                    (
+                        "clf",
+                        SVC(
+                            class_weight="balanced",
+                            probability=True,
+                            random_state=config.seed,
+                        ),
+                    ),
+                ]
+            ),
+            param_grid=config.svm_grid,
+            description="Recommended baseline B: presentation-prior peak features + SVM",
+        ),
+    ]
+
+
+def build_raw_peak_hybrid_svm_model_spec(
+    config: ProjectConfig,
+    center: str,
+    include_brain_region: bool = False,
+    param_grid: list[dict] | None = None,
+    name: str = "raw_peak_hybrid_svm",
+    description: str = "Deployment hypothesis: concatenated raw-spectrum and scientific-prior peak features + SVM",
+) -> ModelSpec:
+    return ModelSpec(
+        name=name,
+        estimator=Pipeline(
+            [
+                (
+                    "preprocess",
+                    FeatureUnion(
+                        [
+                            (
+                                "raw",
+                                build_preprocessor(
+                                    config,
+                                    center=center,
+                                    include_brain_region=include_brain_region,
+                                ),
+                            ),
+                            (
+                                "peak",
+                                build_scientific_peak_preprocessor(
+                                    config,
+                                    center=center,
+                                    include_brain_region=include_brain_region,
+                                ),
+                            ),
+                        ]
+                    ),
+                ),
+                ("scale", StandardScaler()),
+                (
+                    "clf",
+                    SVC(
+                        class_weight="balanced",
+                        probability=True,
+                        random_state=config.seed,
+                    ),
+                ),
+            ]
+        ),
+        param_grid=param_grid or config.svm_grid,
+        description=description,
+    )
 
 
 def build_classical_model_specs(

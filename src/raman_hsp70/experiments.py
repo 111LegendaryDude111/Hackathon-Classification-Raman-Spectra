@@ -14,6 +14,7 @@ from sklearn.model_selection import GridSearchCV, LeaveOneGroupOut, StratifiedGr
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from .cache import load_or_build_dataset_cache
 from .config import GridConfig, PreprocessingConfig, ProjectConfig
 from .data import PairedSample, build_dataset
 from .evaluation import run_nested_cv, summarize_model_result
@@ -969,27 +970,5 @@ def _write_hypothesis_report(summary_df: pd.DataFrame, experiment_root: Path) ->
 
 
 def load_cached_samples(config: ProjectConfig, project_root: str | Path) -> list[PairedSample]:
-    cache_path = Path(project_root) / config.artifact_dir / "data" / "dataset_cache.joblib"
-    if cache_path.exists():
-        cached = joblib.load(cache_path)
-        samples = cached["samples"]
-        manifest = cached.get("manifest")
-        valid_labels = {"control", "endo", "exo"}
-        if (
-            samples
-            and hasattr(samples[0], "brain_region")
-            and manifest is not None
-            and "brain_region" in manifest.columns
-            and set(manifest["label"].unique()).issubset(valid_labels)
-        ):
-            return samples
-    samples, manifest, qc_summary = build_dataset(
-        Path(project_root) / config.data_dir,
-        aggregation=config.preprocessing.aggregation,
-    )
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        {"samples": samples, "manifest": manifest, "qc_summary": qc_summary},
-        cache_path,
-    )
+    samples, _, _ = load_or_build_dataset_cache(config, project_root)
     return samples

@@ -67,7 +67,10 @@ def _record_id_from_path(path: Path) -> str:
 
 
 def _anatomy_from_record_id(record_id: str, label: str) -> str:
-    prefix = record_id.split(f"_{label}_", maxsplit=1)[0]
+    token = f"_{label}_"
+    prefix, separator, _ = record_id.partition(token)
+    if not separator or not prefix:
+        raise ValueError(f"Unable to parse anatomy from record_id={record_id!r} with label={label!r}")
     return prefix
 
 

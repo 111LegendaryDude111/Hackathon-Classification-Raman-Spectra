@@ -29,9 +29,13 @@ wavelets = [
 
 [project.scripts]
 raman-train = "raman_hsp70.cli:run_full_pipeline_cli"
+raman-deploy-train = "raman_hsp70.cli:run_deployment_pipeline_cli"
+raman-deploy-hypotheses = "raman_hsp70.cli:run_deployment_hypotheses_cli"
 raman-cnn = "raman_hsp70.cli:run_cnn_only_cli"
 raman-predict = "raman_hsp70.cli:predict_cli"
+raman-predict-spectrum = "raman_hsp70.cli:predict_spectrum_cli"
 raman-hypotheses = "raman_hsp70.cli:run_hypothesis_suite_cli"
+raman-recommended = "raman_hsp70.cli:run_recommended_suite_cli"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

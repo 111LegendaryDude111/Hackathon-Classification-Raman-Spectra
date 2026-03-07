@@ -15,6 +15,7 @@ env/
 artifacts/
 artifacts_best_cortex/
 artifacts_best_score/
+artifacts_deployment/
 # Jupyter
 .ipynb_checkpoints/
 

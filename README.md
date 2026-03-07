@@ -1,134 +1,121 @@
 # Raman HSP70 Classification
 
-Проект для многоклассовой классификации Рамановских спектров мозговой ткани по трем классам:
+Проект решает задачу многоклассовой классификации Рамановских спектров мозговой ткани по трем классам:
 
 - `control`
 - `endo`
 - `exo`
 
-Основная production-постановка после уточнений эксперта такая:
+## Финальное решение
 
-- задача строго многоклассовая;
-- `1 / 2a / 2b / 3` не являются target;
-- `Average`-файлы исключаются;
-- `left / right` игнорируются;
-- `brain_region` считается важным фактором;
-- `center1500` и `center2900` не склеиваются в один спектр.
+В репозитории зафиксированы два итоговых контура.
 
-## Что делает проект
+### 1. Основной organizer-compatible bundle
 
-Пайплайн берет Raman maps из `data/`, агрегирует каждую карту в один робастный спектр и обучает независимые классические ветки по выбранным `center`:
+Это главный финальный артефакт для внешней проверки.
 
-- модель для `center1500` (fingerprint-диапазон);
-- модель для `center2900` (high-wavenumber-диапазон).
+- вход: один `.txt` со спектром
+- `brain_region` не требуется
+- `X/Y` не используются как признаки
+- `center1500` и `center2900` обрабатываются раздельно
+- для каждого `center` используется своя модель
 
-В ветки добавляется канонический `brain_region` (`cortex`, `striatum`, `cerebellum`) как metadata-признак. Production-контур теперь параметризуется двумя фильтрами:
+Зафиксированный конфиг:
 
-- `brain_regions` — на каких областях мозга обучаться;
-- `active_centers` — какие Raman-диапазоны использовать.
+- [configs/best_deployment_single_spectrum.json]
 
-Если активен один `center`, итоговая модель становится single-center bundle. Если активны два `center`, итоговое paired-sample предсказание строится через hard vote center-specific предсказаний с probability tie-break.
+Зафиксированные веса:
 
-То есть проект больше не делает старую склейку `1500 + 2900` на уровне признаков.
+- [artifacts_deployment_best/models/best_single_spectrum_model.joblib]
+- [artifacts_deployment_best/models/best_single_spectrum_model.json]
 
-## Как устроены данные
+Метрики organizer-compatible режима:
 
-В `data/` лежат `.txt`-файлы с Raman maps `35x15`, а не одиночные спектры. Каждый файл содержит:
+- mean balanced accuracy: `0.5042 ± 0.0919`
+- mean macro-F1: `0.4591 ± 0.1099`
+- OOF balanced accuracy: `0.4931`
+- OOF macro-F1: `0.4927`
 
-- координаты пикселя карты;
-- ось Raman shift;
-- интенсивность.
+Выбранные модели:
 
-Одна карта содержит `525` локальных спектров. В проекте карта схлопывается в один спектр медианой по пикселям.
+- `center1500`: `logreg_pca`
+- `center2900`: `logreg_pca`
 
-Из имени файла используются только:
+### 2. Лучший исследовательский результат
 
-- класс: `control / endo / exo`;
-- область мозга: `cortex / striatum / cerebellum`;
-- `center`: `1500` или `2900`.
+Это не основной deployment bundle, а лучший score внутри более узкой исследовательской постановки.
 
-Не используются:
+- конфиг: [configs/best_score_cortex_2900.json]
+- ограничение: только `cortex`, только `center2900`
+- лучшая модель: `svm`
 
-- `left / right`;
-- подгруппы `1 / 2a / 2b / 3` как target;
-- прочие технические хвосты имени.
+Метрики:
 
-## Как работает production-пайплайн
+- mean balanced accuracy: `0.6146 ± 0.2308`
+- mean macro-F1: `0.5636 ± 0.2708`
+- OOF balanced accuracy: `0.6111`
+- OOF macro-F1: `0.6057`
 
-1. Загрузка файлов и QC.
-2. Исключение:
-   - `*_Average.txt`;
-   - неполных пар `center1500/center2900`;
-   - center mismatch.
-3. Агрегация карты в один спектр.
-4. Разделение paired-объекта на две независимые записи:
-   - `center1500`;
-   - `center2900`.
-5. Предобработка строго внутри sklearn pipeline:
-   - despike;
-   - baseline correction (`ALS`);
-   - Savitzky-Golay;
-   - нормировка;
-   - scaling только на train fold.
-6. Явное добавление `brain_region` как one-hot metadata-признака.
-7. Group-aware nested CV:
-   - `StratifiedGroupKFold`;
-   - grouping по biological group (`mk1`, `mend2a`, `mexo3` и т.д.).
-8. Обучение моделей отдельно для каждого активного `center`:
-   - `PCA + Logistic Regression`;
-   - `SVM`;
-   - `Random Forest` на PCA-компонентах;
-   - `PLS-DA`;
-   - `expanded_peak_fwhm_lda`.
-9. Финальная production-агрегация:
-   - single-center bundle, если выбран один `center`;
-   - center-aware hard-vote fusion, если активны оба диапазона.
-10. Интерпретация отдельно по каждому `center`:
-   - ANOVA + FDR;
-   - linear SVM weights;
-   - permutation importance;
-   - PLS-DA VIP;
-   - consensus ranges.
+Этот контур полезен как best-score benchmark, но не как основной внешний inference, потому что он зависит от заранее известного `brain_region`.
 
-## Что сейчас является главным результатом
+## Как сейчас работает решение
 
-Сейчас в репозитории зафиксированы два валидных контура:
-
-1. Базовый all-region production в [configs/default_config.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/default_config.json)
-   - `center1500`: `logreg_pca`
-   - `center2900`: `logreg_pca`
-   - итог: hard-vote multi-center bundle
-   - mean balanced accuracy: `0.5014 ± 0.0751`
-   - OOF balanced accuracy: `0.4892`
-   - OOF macro-F1: `0.4868`
-
-2. Locked best-score production в [configs/best_score_cortex_2900.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/best_score_cortex_2900.json)
-   - `brain_regions = ["cortex"]`
-   - `active_centers = ["2900"]`
-   - лучшая модель: `svm`
-   - итог: single-center bundle
-   - mean balanced accuracy: `0.6146 ± 0.1484`
-   - mean macro-F1: `0.4654 ± 0.0856`
-   - OOF balanced accuracy: `0.5741`
-   - OOF macro-F1: `0.5834`
-
-Если нужна именно лучшая измеренная метрика, использовать нужно второй контур. Он обучается только на `cortex` и при инференсе честно помечает все остальные области мозга как `unsupported_brain_region`.
-
-## Структура проекта
+### Organizer-compatible path
 
 ```text
-src/raman_hsp70/      загрузка данных, preprocessing, модели, evaluation, interpretation
-scripts/              wrapper-скрипты
-configs/              JSON-конфиги
-data/                 Raman maps
-artifacts/            модели, метрики, графики, отчеты, predictions
-PDR.md                постановка
-PDR-tasks.md          чеклист и прогресс
+single spectrum txt
+-> parser
+-> center detection
+-> preprocessing
+-> center-specific model
+-> class: control / endo / exo
 ```
 
-## Установка
+Поддерживаемые форматы входного файла:
 
-Нужен Python `3.11+`.
+- `wave intensity`
+- `X Y wave intensity`
+
+### Ключевые методологические решения
+
+- Raman maps `35x15` сначала агрегируются в один спектр, чтобы не было spatial leakage по соседним пикселям.
+- `center1500` и `center2900` не склеиваются в один спектр.
+- Разбиение делается group-aware по биологическим группам.
+- В organizer-compatible режиме не используются координаты `X/Y` и `brain_region`.
+
+## Проверенные гипотезы
+
+В проекте были прогнаны отдельные sandbox-эксперименты. В финальный organizer-compatible bundle поднимались только те решения, которые реально проверялись на честной валидации.
+
+### Что реально подтвердилось
+
+- Для organizer-compatible unrestricted deployment лучшим остался базовый `reference_logreg`.
+- Для узкой исследовательской постановки `cortex + center2900` лучший результат дал `SVM`.
+- Разделение по `center` обязательно: смешивание диапазонов в один спектр не использовалось в финале.
+
+### Что проверялось, но не попало в финальный organizer bundle
+
+- `no SG smoothing`
+- `SNV`
+- расширенный `SVM grid`
+- `raw + peak hybrid SVM`
+- restricted variant `cortex + striatum`
+
+Итог этих проверок:
+
+- `no SG` улучшал только отдельные частные постановки, но не стал лучшим unrestricted deployment-решением;
+- `SNV` не дал улучшения в финальном deployment-контуре;
+- расширенный `SVM` и hybrid-модели не обошли `logreg_pca` в organizer-compatible режиме;
+- вариант `cortex + striatum` дал лучший restricted score, но не был поднят в production, потому что это уже не unrestricted deployment.
+
+Артефакты этих проверок:
+
+- [artifacts_deployment/hypotheses/deployment_hypothesis_summary.csv]
+- [artifacts_deployment/hypotheses/deployment_hypothesis_report.md]
+
+## Как запускать
+
+### 1. Установка
 
 ```bash
 python3 -m venv .venv
@@ -137,111 +124,59 @@ python -m pip install --upgrade pip
 python -m pip install -e .
 ```
 
-Проект использует `pyproject.toml` как единственный источник зависимостей.
+### 2. Быстрый inference по уже сохраненным весам
 
-Для опциональных модулей:
-
-```bash
-python -m pip install -e .[interpretability]
-python -m pip install -e .[wavelets]
-```
-
-Это включает extras для `SHAP` и `PyWavelets`.
-
-## Запуск
-
-Главный all-region production-run:
+Это основной сценарий проверки.
 
 ```bash
-raman-train --skip-cnn
+python3 scripts/predict_spectrum.py \
+  path/to/spectrum.txt \
+  --config configs/best_deployment_single_spectrum.json \
+  --model artifacts_deployment_best/models/best_single_spectrum_model.joblib \
+  --json
 ```
 
-То же через wrapper:
+Если нужен CSV:
 
 ```bash
-python3 scripts/run_full_pipeline.py --skip-cnn
+python3 scripts/predict_spectrum.py \
+  path/to/spectrum.txt \
+  --config configs/best_deployment_single_spectrum.json \
+  --model artifacts_deployment_best/models/best_single_spectrum_model.joblib \
+  --output /tmp/prediction.csv \
+  --json
 ```
 
-Инференс production bundle:
+### 3. Полное переобучение финального organizer-compatible решения
 
 ```bash
-raman-predict
+python3 scripts/run_deployment_pipeline.py --config configs/best_deployment_single_spectrum.json
 ```
 
-или
+После этого веса и отчеты будут лежать в:
+
+- [artifacts_deployment_best]
+
+Главные файлы:
+
+- [artifacts_deployment_best/models/best_single_spectrum_model.joblib]
+- [artifacts_deployment_best/models/best_single_spectrum_model.json]
+- [artifacts_deployment_best/reports/deployment_summary.json]
+
+### 4. Inference после переобучения
 
 ```bash
-python3 scripts/predict.py
+python3 scripts/predict_spectrum.py \
+  path/to/spectrum.txt \
+  --config configs/best_deployment_single_spectrum.json \
+  --model artifacts_deployment_best/models/best_single_spectrum_model.joblib \
+  --json
 ```
 
-Locked best-score run:
+### 5. Если нужен именно research best-score run
 
 ```bash
-raman-train --config configs/best_score_cortex_2900.json --skip-cnn
+python3 scripts/run_full_pipeline.py --config configs/best_score_cortex_2900.json --skip-cnn
 ```
 
-И соответствующий inference:
-
-```bash
-raman-predict \
-  --config configs/best_score_cortex_2900.json \
-  --model artifacts_best_score/models/best_classical_model.joblib \
-  --output /tmp/raman_best_score_predictions.csv
-```
-
-Legacy CNN benchmark пока не портирован на новую center-separated постановку и остается отдельным экспериментальным раннером:
-
-```bash
-raman-cnn
-```
-
-Он не участвует в основном `raman-train`.
-
-## Что сохраняется в artifacts
-
-Основные артефакты после production-run:
-
-- `artifacts/data/manifest.csv`
-- `artifacts/data/qc_summary.json`
-- `artifacts/metrics/model_summary.csv`
-- `artifacts/metrics/best_models_by_center.csv`
-- `artifacts/metrics/brain_region_summary.csv`
-- `artifacts/metrics/focus_region_summary.csv`
-- `artifacts/metrics/class_means_center1500.csv`
-- `artifacts/metrics/class_means_center2900.csv`
-- `artifacts/metrics/consensus_ranges_center1500.csv`
-- `artifacts/metrics/consensus_ranges_center2900.csv`
-- `artifacts/metrics/permutation_importance_center1500.csv`
-- `artifacts/metrics/permutation_importance_center2900.csv`
-- `artifacts/predictions/best_classical_model_oof_predictions.csv`
-- `artifacts/models/center1500_*.joblib`
-- `artifacts/models/center2900_*.joblib`
-- `artifacts/models/best_classical_model.joblib`
-- `artifacts/models/best_classical_model.json`
-- `artifacts/reports/fusion_summary.json`
-- `artifacts/reports/optional_dependency_status.json`
-- `artifacts/reports/summary.md`
-
-Для locked best-score контура те же типы артефактов пишутся в `artifacts_best_score/`.
-
-`best_classical_model.joblib` теперь не одна sklearn-модель, а production bundle. В зависимости от конфига это либо hard-vote multi-center bundle, либо single-center bundle.
-
-## Важные ограничения
-
-- В исходных данных нет внешнего blind test set.
-- Оценка строится по OOF predictions из group-aware nested CV.
-- Region-specific отдельные модели для всех областей мозга неустойчивы из-за малого числа биогрупп, поэтому в production взята более честная и стабильная стратегия: отдельные модели по `center` + явный `brain_region` feature + region-wise reporting.
-- `SHAP` и wavelet features подготовлены как optional path через extras, но локально не активированы без установки `.[interpretability]` и `.[wavelets]`.
-- Sandbox-гипотезы из `raman-hypotheses` были собраны до center-separated rewrite и сейчас должны считаться exploratory, а не production-ready, пока не будут перенесены на новую постановку.
-
-## Полезные файлы
-
-- [configs/default_config.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/default_config.json)
-- [configs/best_score_cortex_2900.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/best_score_cortex_2900.json)
-- [artifacts/reports/summary.md](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts/reports/summary.md)
-- [artifacts/reports/fusion_summary.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts/reports/fusion_summary.json)
-- [artifacts_best_score/reports/summary.md](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts_best_score/reports/summary.md)
-- [artifacts_best_score/reports/fusion_summary.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts_best_score/reports/fusion_summary.json)
-- [artifacts_best_score/models/best_classical_model.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts_best_score/models/best_classical_model.json)
-- [artifacts/metrics/model_summary.csv](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts/metrics/model_summary.csv)
-- [PDR-tasks.md](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/PDR-tasks.md)
+Это не основной organizer bundle, а отдельный исследовательский benchmark.
