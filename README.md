@@ -183,10 +183,10 @@ python3 scripts/run_full_pipeline.py --config configs/best_score_cortex_2900.jso
 
 # Дополнительно
 
-Для визуального просмотра входных данных было создано средство визуализации:
+Для интерактивного анализа спектров, визуальной оценки входных данных было создано средство визуализации, разработанное нашей командой:
 
-🔗 **[ramans.ru](http://ramans.ru/)**
+- GitHub: **[github.com/pikada-lab/data-viewer](https://github.com/pikada-lab/data-viewer/tree/main)**
 
-Исходный код проекта доступен на GitHub:
+- Web: **[ramans.ru](http://ramans.ru/)**
 
-📦 **[github.com/pikada-lab/data-viewer](https://github.com/pikada-lab/data-viewer/tree/main)**
+Этот средство является вспомогательным инструментом визуального анализа и не требуется для воспроизведения обучения, инференса или метрик, описанных в данном репозитории.
