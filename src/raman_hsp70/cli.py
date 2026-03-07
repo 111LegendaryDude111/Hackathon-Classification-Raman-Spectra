@@ -375,10 +375,17 @@ def _predict(args: argparse.Namespace) -> None:
         output[f"proba_{class_name}"] = score_column
         if not skipped_output.empty:
             skipped_output[f"proba_{class_name}"] = np.nan
-    output = pd.concat([output, skipped_output], ignore_index=True, sort=False)
+    if skipped_output.empty:
+        combined = output
+    else:
+        combined_columns = list(output.columns)
+        skipped_output = skipped_output.reindex(columns=combined_columns)
+        records = output.to_dict(orient="records")
+        records.extend(skipped_output.to_dict(orient="records"))
+        combined = pd.DataFrame.from_records(records, columns=combined_columns)
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output.to_csv(output_path, index=False)
+    combined.to_csv(output_path, index=False)
     print(f"Saved predictions to {output_path}")
 
 
@@ -420,7 +427,7 @@ def build_predict_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=str(root / "artifacts" / "models" / "best_classical_model.joblib"),
-        help="Path to a serialized late-fusion model bundle or sklearn pipeline.",
+        help="Path to a serialized production bundle or sklearn pipeline.",
     )
     parser.add_argument(
         "--data-dir",
@@ -566,10 +573,11 @@ def run_full_pipeline_cli(argv: list[str] | None = None) -> None:
     fusion_predictions = fuse_center_predictions(best_results_by_center)
     fusion_summary = summarize_prediction_frame(fusion_predictions, config.cv.primary_metric)
     brain_region_summary = summarize_by_brain_region(fusion_predictions)
+    focus_regions = {"cortex", "striatum"} & set(fusion_predictions["brain_region"].dropna().unique().tolist())
     focus_region_summary = summarize_region_subset(
         fusion_predictions,
-        brain_regions={"cortex", "striatum"},
-        label="cortex+striatum",
+        brain_regions=focus_regions or {"cortex", "striatum"},
+        label="+".join(sorted(focus_regions)) if focus_regions else "cortex+striatum",
     )
     dependency_status = optional_dependency_status()
     with (artifact_paths["reports"] / "optional_dependency_status.json").open("w", encoding="utf-8") as handle:
@@ -610,7 +618,7 @@ def run_full_pipeline_cli(argv: list[str] | None = None) -> None:
         artifact_paths=artifact_paths,
     )
     print("[stage] summary report saved", flush=True)
-    strategy = "single-center bundle" if len(best_model_names_by_center) == 1 else "late-fusion bundle"
+    strategy = "single-center bundle" if len(best_model_names_by_center) == 1 else "hard-vote multi-center bundle"
     print(f"Pipeline completed. Best classical model is a {strategy}: {best_model_names_by_center}", flush=True)
     print(f"Artifacts saved to: {artifact_paths['root']}")
 

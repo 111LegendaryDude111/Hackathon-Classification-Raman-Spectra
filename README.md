@@ -17,12 +17,17 @@
 
 ## Что делает проект
 
-Пайплайн берет Raman maps из `data/`, агрегирует каждую карту в один робастный спектр и обучает две независимые классические ветки:
+Пайплайн берет Raman maps из `data/`, агрегирует каждую карту в один робастный спектр и обучает независимые классические ветки по выбранным `center`:
 
 - модель для `center1500` (fingerprint-диапазон);
 - модель для `center2900` (high-wavenumber-диапазон).
 
-В обе ветки добавляется канонический `brain_region` (`cortex`, `striatum`, `cerebellum`) как metadata-признак. Итоговое предсказание для одной пары карт строится через late fusion вероятностей двух center-specific моделей.
+В ветки добавляется канонический `brain_region` (`cortex`, `striatum`, `cerebellum`) как metadata-признак. Production-контур теперь параметризуется двумя фильтрами:
+
+- `brain_regions` — на каких областях мозга обучаться;
+- `active_centers` — какие Raman-диапазоны использовать.
+
+Если активен один `center`, итоговая модель становится single-center bundle. Если активны два `center`, итоговое paired-sample предсказание строится через hard vote center-specific предсказаний с probability tie-break.
 
 То есть проект больше не делает старую склейку `1500 + 2900` на уровне признаков.
 
@@ -69,16 +74,15 @@
 7. Group-aware nested CV:
    - `StratifiedGroupKFold`;
    - grouping по biological group (`mk1`, `mend2a`, `mexo3` и т.д.).
-8. Обучение моделей отдельно для каждого `center`:
+8. Обучение моделей отдельно для каждого активного `center`:
    - `PCA + Logistic Regression`;
    - `SVM`;
    - `Random Forest` на PCA-компонентах;
    - `PLS-DA`;
    - `expanded_peak_fwhm_lda`.
-9. Late fusion:
-   - вероятности лучшей модели для `1500`;
-   - вероятности лучшей модели для `2900`;
-   - усреднение на уровне paired sample.
+9. Финальная production-агрегация:
+   - single-center bundle, если выбран один `center`;
+   - center-aware hard-vote fusion, если активны оба диапазона.
 10. Интерпретация отдельно по каждому `center`:
    - ANOVA + FDR;
    - linear SVM weights;
@@ -88,31 +92,27 @@
 
 ## Что сейчас является главным результатом
 
-После переписывания под новую постановку лучший production-контур выглядит так:
+Сейчас в репозитории зафиксированы два валидных контура:
 
-- лучшая модель для `center1500`: `logreg_pca`
-- лучшая модель для `center2900`: `logreg_pca`
-- итоговая модель: late-fusion bundle из этих двух веток
+1. Базовый all-region production в [configs/default_config.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/default_config.json)
+   - `center1500`: `logreg_pca`
+   - `center2900`: `logreg_pca`
+   - итог: hard-vote multi-center bundle
+   - mean balanced accuracy: `0.5014 ± 0.0751`
+   - OOF balanced accuracy: `0.4892`
+   - OOF macro-F1: `0.4868`
 
-Итоговые метрики на paired-sample уровне:
+2. Locked best-score production в [configs/best_score_cortex_2900.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/best_score_cortex_2900.json)
+   - `brain_regions = ["cortex"]`
+   - `active_centers = ["2900"]`
+   - лучшая модель: `svm`
+   - итог: single-center bundle
+   - mean balanced accuracy: `0.6146 ± 0.1484`
+   - mean macro-F1: `0.4654 ± 0.0856`
+   - OOF balanced accuracy: `0.5741`
+   - OOF macro-F1: `0.5834`
 
-- mean balanced accuracy: `0.4931 ± 0.0819`
-- mean macro-F1: `0.4410 ± 0.1093`
-- OOF balanced accuracy: `0.4808`
-- OOF macro-F1: `0.4777`
-
-Разбивка по brain region:
-
-- `cortex`: balanced accuracy `0.6667`, macro-F1 `0.6693`
-- `striatum`: balanced accuracy `0.4722`, macro-F1 `0.4657`
-- `cerebellum`: balanced accuracy `0.1111`, macro-F1 `0.1212`
-
-Это важно: основной сигнал сейчас идет из `cortex`, а `cerebellum` в текущей постановке выглядит нестабильно.
-
-Если исключить `cerebellum` и смотреть только на более надежные области (`cortex + striatum`), late-fusion результат сейчас такой:
-
-- balanced accuracy `0.5889`
-- macro-F1 `0.5866`
+Если нужна именно лучшая измеренная метрика, использовать нужно второй контур. Он обучается только на `cortex` и при инференсе честно помечает все остальные области мозга как `unsupported_brain_region`.
 
 ## Структура проекта
 
@@ -150,7 +150,7 @@ python -m pip install -e .[wavelets]
 
 ## Запуск
 
-Главный production-run:
+Главный all-region production-run:
 
 ```bash
 raman-train --skip-cnn
@@ -162,7 +162,7 @@ raman-train --skip-cnn
 python3 scripts/run_full_pipeline.py --skip-cnn
 ```
 
-Инференс late-fusion моделью:
+Инференс production bundle:
 
 ```bash
 raman-predict
@@ -172,6 +172,21 @@ raman-predict
 
 ```bash
 python3 scripts/predict.py
+```
+
+Locked best-score run:
+
+```bash
+raman-train --config configs/best_score_cortex_2900.json --skip-cnn
+```
+
+И соответствующий inference:
+
+```bash
+raman-predict \
+  --config configs/best_score_cortex_2900.json \
+  --model artifacts_best_score/models/best_classical_model.joblib \
+  --output /tmp/raman_best_score_predictions.csv
 ```
 
 Legacy CNN benchmark пока не портирован на новую center-separated постановку и остается отдельным экспериментальным раннером:
@@ -207,7 +222,9 @@ raman-cnn
 - `artifacts/reports/optional_dependency_status.json`
 - `artifacts/reports/summary.md`
 
-`best_classical_model.joblib` теперь не одна sklearn-модель, а late-fusion bundle поверх двух center-specific моделей.
+Для locked best-score контура те же типы артефактов пишутся в `artifacts_best_score/`.
+
+`best_classical_model.joblib` теперь не одна sklearn-модель, а production bundle. В зависимости от конфига это либо hard-vote multi-center bundle, либо single-center bundle.
 
 ## Важные ограничения
 
@@ -220,7 +237,11 @@ raman-cnn
 ## Полезные файлы
 
 - [configs/default_config.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/default_config.json)
+- [configs/best_score_cortex_2900.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/configs/best_score_cortex_2900.json)
 - [artifacts/reports/summary.md](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts/reports/summary.md)
 - [artifacts/reports/fusion_summary.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts/reports/fusion_summary.json)
+- [artifacts_best_score/reports/summary.md](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts_best_score/reports/summary.md)
+- [artifacts_best_score/reports/fusion_summary.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts_best_score/reports/fusion_summary.json)
+- [artifacts_best_score/models/best_classical_model.json](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts_best_score/models/best_classical_model.json)
 - [artifacts/metrics/model_summary.csv](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/artifacts/metrics/model_summary.csv)
 - [PDR-tasks.md](/Users/davidsukhashvili/Desktop/ML/Roman%20spectre%20hack/PDR-tasks.md)

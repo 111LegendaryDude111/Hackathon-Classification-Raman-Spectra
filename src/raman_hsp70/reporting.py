@@ -227,7 +227,7 @@ def write_summary_report(
     production_strategy = (
         "Single-center production model."
         if len(active_centers) == 1
-        else "Late fusion of center-specific probabilities."
+        else "Hard vote of center-specific predictions with probability-based tie-break."
     )
     lines = [
         "# Raman HSP70 classification report",
@@ -292,7 +292,14 @@ def write_summary_report(
             lines.append(
                 f"- {row['subset']}: n={int(row['n_samples'])}, groups={int(row['n_groups'])}, balanced accuracy={row['balanced_accuracy']:.4f}, macro-F1={row['macro_f1']:.4f}"
             )
-        lines.append("- `cerebellum` is retained in production predictions, but its region-level score should be treated as low-confidence because the group coverage is much weaker.")
+        if qc_summary.get("brain_region_filter"):
+            lines.append(
+                "- Training metrics reflect only the active brain-region filter; inference marks other regions as `unsupported_brain_region`."
+            )
+        else:
+            lines.append(
+                "- `cerebellum` is retained in production predictions, but its region-level score should be treated as low-confidence because the group coverage is much weaker."
+            )
         lines.append("")
     lines.append("## Optional modules")
     for module_name, status in dependency_status.items():
